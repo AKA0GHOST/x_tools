@@ -1,0 +1,334 @@
+#!/usr/bin/env python3
+"""
+delete_twitter_posts.py
+
+Deletes every original post and repost (retweet) on an X (Twitter)
+account except the pinned one. Replies are left untouched.
+
+Uses the `twifork` library (a maintained fork of `twikit` that still
+imports as `twikit`), authenticating with your existing browser session
+cookies (auth_token + ct0) instead of an API key, so no developer
+account is needed.
+
+------------------------------------------------------------------------
+SETUP
+------------------------------------------------------------------------
+1. Install the dependency (the [impersonate] extra pulls in curl_cffi,
+   which is needed so X's Cloudflare protection doesn't 403 the client --
+   without it some endpoints return a Cloudflare "Attention Required"
+   block page instead of real data):
+       pip install "twifork[impersonate]"
+
+2. Get your session cookies from a browser where you're logged into x.com:
+       - Open x.com, make sure you're logged in as @samloveswydad
+       - Open DevTools (F12) -> Application/Storage tab -> Cookies -> https://x.com
+       - Copy the values of the "auth_token" and "ct0" cookies
+
+3. Create a file called cookies.json next to this script:
+       {
+         "auth_token": "PASTE_AUTH_TOKEN_HERE",
+         "ct0": "PASTE_CT0_HERE"
+       }
+
+   Keep this file private -- it's equivalent to your login session.
+
+------------------------------------------------------------------------
+USAGE
+------------------------------------------------------------------------
+    # 1. ALWAYS preview first -- lists what would be deleted, deletes nothing:
+    python delete_twitter_posts.py --dry-run
+
+    # 2. Then run for real:
+    python delete_twitter_posts.py
+
+    # Useful flags:
+    #   --cookies cookies.json     path to your cookies file (default: cookies.json)
+    #   --state-file progress.json where progress is tracked so you can safely
+    #                              stop (Ctrl+C) and resume later (default: progress.json)
+    #   --delay-min 3 --delay-max 7   seconds to randomly wait between deletions
+    #                                  (keep this well above 0 to avoid tripping
+    #                                  X's automation/rate-limit detection)
+    #   --limit 20                 only process the first N posts (good for testing)
+
+The script fetches your own "Tweets" timeline (original posts and
+reposts -- replies are NOT included), skips your currently pinned post,
+and deletes/unretweets everything else. It keeps a local progress file
+so if it's interrupted
+(Ctrl+C, rate limit, network issue) you can just re-run it and it will
+pick up where it left off instead of re-processing posts it already
+handled.
+"""
+
+import argparse
+import asyncio
+import json
+import os
+import random
+import sys
+import time
+from datetime import datetime
+
+try:
+    import httpx
+    from twikit import Client
+    from twikit.errors import TooManyRequests, TwitterException
+except ImportError:
+    print("Missing dependency. Install it with:\n    pip install twikit")
+    sys.exit(1)
+
+
+def patch_curl_json_bug(client) -> None:
+    """Work around a real bug in the currently-published twifork/twikit
+    package (PyPI 2.3.5): when TLS impersonation (curl_cffi) is active,
+    its internal Client._send() only forwards 'headers', 'params', 'data'
+    and 'cookies' to the underlying request -- it silently drops 'json'.
+    Every GraphQL mutation (DeleteTweet, DeleteRetweet, etc.) sends its
+    payload via json=..., so those requests go out with an EMPTY body,
+    which is why X's server replies "variable tweet_id must be defined".
+    GET-only calls (fetching your profile/timeline) are unaffected, which
+    is why login and browsing worked fine while deleting didn't.
+
+    This monkeypatches just the request-forwarding to also include
+    'json' (and 'timeout'), matching the fix already on twifork's GitHub
+    main branch but not yet published to PyPI. Safe no-op if a future
+    version of the library already fixes this itself.
+    """
+    if not hasattr(client, "_send") or not hasattr(client, "_curl_session"):
+        return  # different library version/shape -- don't touch it
+
+    async def _patched_send(self, method, url, **kwargs):
+        if self._curl_session is None:
+            return await self.http.request(method, url, **kwargs)
+        # dict(self.http.cookies) raises httpx.CookieConflict once X has set
+        # the same cookie name (e.g. auth_token) for more than one
+        # domain/path -- which it does in practice. Walk the raw jar instead
+        # and keep the last value per name, which sidesteps the ambiguity
+        # httpx's own dict-conversion refuses to guess at.
+        cookies = {}
+        for c in self.http.cookies.jar:
+            cookies[c.name] = c.value
+        forwarded = {
+            k: kwargs[k] for k in ("headers", "params", "data", "json", "timeout")
+            if k in kwargs
+        }
+        r = await self._curl_session.request(
+            method, url, cookies=cookies, **forwarded
+        )
+        for k, v in r.cookies.items():
+            self.http.cookies.set(k, v)
+        resp_headers = {
+            k: v for k, v in r.headers.items()
+            if k.lower() not in ("content-encoding", "content-length")
+        }
+        return httpx.Response(
+            status_code=r.status_code,
+            headers=resp_headers,
+            content=r.content,
+            request=httpx.Request(method, url),
+        )
+
+    client._send = _patched_send.__get__(client, type(client))
+
+
+def log(msg: str) -> None:
+    print(f"[{datetime.now().strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def load_cookies(path: str) -> dict:
+    if not os.path.exists(path):
+        log(f"Cookie file '{path}' not found. See the SETUP instructions at the "
+            f"top of this script.")
+        sys.exit(1)
+    with open(path, "r") as f:
+        cookies = json.load(f)
+    missing = [k for k in ("auth_token", "ct0") if k not in cookies or not cookies[k]]
+    if missing:
+        log(f"Cookie file is missing: {', '.join(missing)}")
+        sys.exit(1)
+    return cookies
+
+
+def load_state(path: str) -> set:
+    if os.path.exists(path):
+        with open(path, "r") as f:
+            try:
+                return set(json.load(f))
+            except json.JSONDecodeError:
+                return set()
+    return set()
+
+
+def save_state(path: str, done_ids: set) -> None:
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(sorted(done_ids), f)
+    os.replace(tmp, path)
+
+
+async def collect_all_tweets(client: Client, user_id: str) -> dict:
+    """Fetch the account's Tweets timeline (original posts + reposts --
+    NOT replies) and return a dict of {tweet_id: tweet_obj}, deduplicated."""
+    tweets_by_id = {}
+
+    for tweet_type in ("Tweets",):
+        log(f"Fetching '{tweet_type}' timeline...")
+        cursor = None
+        page = 0
+        result = await client.get_user_tweets(user_id, tweet_type, count=40)
+        while True:
+            page += 1
+            batch = list(result)
+            if not batch:
+                break
+            for t in batch:
+                tweets_by_id[t.id] = t
+            log(f"  {tweet_type}: page {page}, {len(batch)} posts "
+                f"({len(tweets_by_id)} unique so far)")
+            try:
+                result = await result.next()
+            except Exception:
+                break
+            if not result:
+                break
+            # twikit's Result is falsy-ish when empty; also guard infinite loops
+            if len(list(result)) == 0:
+                break
+
+    return tweets_by_id
+
+
+async def delete_one(tweet, dry_run: bool) -> str:
+    """Delete (or unretweet) a single tweet. Returns 'deleted', 'unretweeted',
+    or raises on failure."""
+    is_retweet = getattr(tweet, "retweeted_tweet", None) is not None
+    if dry_run:
+        return "unretweeted (dry-run)" if is_retweet else "deleted (dry-run)"
+    if is_retweet:
+        await tweet.delete_retweet()
+        return "unretweeted"
+    else:
+        await tweet.delete()
+        return "deleted"
+
+
+async def main_async(args):
+    cookies = load_cookies(args.cookies)
+    done_ids = load_state(args.state_file)
+
+    try:
+        # 'impersonate' gives the HTTP client a real Chrome TLS fingerprint
+        # (via curl_cffi) instead of the default httpx one, which X's
+        # Cloudflare protection otherwise rejects with a 403 block page.
+        client = Client("en-US", impersonate="chrome124")
+    except (TypeError, ModuleNotFoundError, ImportError):
+        # Fallback if this twikit/twifork version doesn't support
+        # 'impersonate', or curl_cffi isn't actually installed.
+        log("Warning: 'curl_cffi' isn't installed, so running WITHOUT TLS "
+            "impersonation. If you hit a Cloudflare 403 below, stop and run:")
+        log("    pip install curl_cffi")
+        log("(then re-run this script -- 'pip install \"twifork[impersonate]\"' "
+            "should also do this, but installing curl_cffi directly is the "
+            "reliable fallback if that extra didn't take.)")
+        client = Client("en-US")
+    client.set_cookies(cookies)
+    patch_curl_json_bug(client)
+
+    log("Verifying session and fetching your profile...")
+    me = await client.user()
+    log(f"Logged in as @{me.screen_name} (user_id={me.id})")
+
+    pinned_ids = set(getattr(me, "pinned_tweet_ids", None) or [])
+    if pinned_ids:
+        log(f"Pinned tweet id(s) that will be kept: {', '.join(pinned_ids)}")
+    else:
+        log("No pinned tweet detected -- everything will be deleted.")
+
+    all_tweets = await collect_all_tweets(client, me.id)
+    log(f"Found {len(all_tweets)} unique posts total.")
+
+    to_process = [
+        t for tid, t in all_tweets.items()
+        if tid not in pinned_ids and tid not in done_ids
+    ]
+    already_done = len(all_tweets) - len(to_process) - len(pinned_ids & set(all_tweets))
+    log(f"{len(to_process)} posts left to delete "
+        f"({len(pinned_ids)} pinned kept, {len(done_ids)} already processed in a prior run).")
+
+    if args.limit:
+        to_process = to_process[: args.limit]
+        log(f"--limit set: only processing {len(to_process)} posts this run.")
+
+    if args.dry_run:
+        log("DRY RUN -- nothing will actually be deleted.")
+
+    deleted_count = 0
+    failed_count = 0
+
+    for i, tweet in enumerate(to_process, 1):
+        preview = (getattr(tweet, "text", "") or "").replace("\n", " ")[:60]
+        try:
+            action = await delete_one(tweet, args.dry_run)
+            log(f"[{i}/{len(to_process)}] {action}: {tweet.id}  \"{preview}\"")
+            if not args.dry_run:
+                done_ids.add(tweet.id)
+                save_state(args.state_file, done_ids)
+            deleted_count += 1
+
+        except TooManyRequests as e:
+            wait_s = 15 * 60
+            reset = getattr(e, "headers", {}).get("x-rate-limit-reset") if hasattr(e, "headers") else None
+            if reset:
+                try:
+                    wait_s = max(60, int(reset) - int(time.time()) + 5)
+                except (ValueError, TypeError):
+                    pass
+            log(f"Rate limited. Waiting {wait_s // 60} min before continuing...")
+            await asyncio.sleep(wait_s)
+            # retry this same tweet once more
+            try:
+                action = await delete_one(tweet, args.dry_run)
+                log(f"[{i}/{len(to_process)}] {action} (after backoff): {tweet.id}")
+                if not args.dry_run:
+                    done_ids.add(tweet.id)
+                    save_state(args.state_file, done_ids)
+                deleted_count += 1
+            except Exception as e2:
+                log(f"[{i}/{len(to_process)}] FAILED again after backoff, skipping: {tweet.id} ({e2})")
+                failed_count += 1
+
+        except TwitterException as e:
+            log(f"[{i}/{len(to_process)}] FAILED: {tweet.id} ({e})")
+            failed_count += 1
+
+        except KeyboardInterrupt:
+            log("Interrupted by user. Progress has been saved -- re-run the "
+                "script to resume.")
+            save_state(args.state_file, done_ids)
+            return
+
+        delay = random.uniform(args.delay_min, args.delay_max)
+        await asyncio.sleep(delay)
+
+    log(f"Done. Processed: {deleted_count}, failed: {failed_count}, "
+        f"kept pinned: {len(pinned_ids)}.")
+    if args.dry_run:
+        log("This was a dry run -- re-run without --dry-run to actually delete.")
+
+
+def parse_args():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--cookies", default="cookies.json", help="Path to cookies JSON file (default: cookies.json)")
+    p.add_argument("--state-file", default="progress.json", help="Path to progress tracking file (default: progress.json)")
+    p.add_argument("--dry-run", action="store_true", help="Preview what would be deleted without deleting anything")
+    p.add_argument("--delay-min", type=float, default=3.0, help="Minimum seconds between deletions (default: 3)")
+    p.add_argument("--delay-max", type=float, default=7.0, help="Maximum seconds between deletions (default: 7)")
+    p.add_argument("--limit", type=int, default=None, help="Only process the first N posts (for testing)")
+    return p.parse_args()
+
+
+if __name__ == "__main__":
+    args = parse_args()
+    try:
+        asyncio.run(main_async(args))
+    except KeyboardInterrupt:
+        log("Interrupted.")

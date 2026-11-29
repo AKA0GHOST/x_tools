@@ -1,0 +1,15 @@
+# Session cookies and credentials (NEVER commit)
+cookies.json
+
+# Local run state / progress tracking
+progress.json
+dm_progress.json
+*.tmp
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.env

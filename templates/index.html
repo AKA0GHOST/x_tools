@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>X Tools</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <h1>X Tools</h1>
+  <p class="subtitle">Local control panel — runs only on this machine.</p>
+</header>
+
+<main class="wrap">
+
+  <section class="card" id="cookies-card">
+    <div class="card-head">
+      <h2>Session cookies</h2>
+      <span class="badge" id="badge-cookies">checking…</span>
+    </div>
+    <p class="hint">
+      From x.com → DevTools (F12) → Application/Storage → Cookies → https://x.com.
+      Copy <code>auth_token</code> and <code>ct0</code>. Stored locally in
+      <code>cookies.json</code>, never sent anywhere but X's own API.
+    </p>
+    <div class="row">
+      <label>
+        auth_token
+        <input type="password" id="auth_token" placeholder="paste auth_token">
+      </label>
+      <label>
+        ct0
+        <input type="password" id="ct0" placeholder="paste ct0">
+      </label>
+      <button class="btn ghost" id="toggle-cookie-visibility" type="button">show</button>
+      <button class="btn primary" id="save-cookies" type="button">Save cookies</button>
+    </div>
+    <div class="row" id="cookies-msg"></div>
+  </section>
+
+  <section class="card" id="deps-card">
+    <div class="card-head">
+      <h2>Dependencies</h2>
+      <span class="badge" id="badge-deps">checking…</span>
+    </div>
+    <p class="hint">Requires <code>twifork[impersonate]</code> and <code>curl_cffi</code> to actually talk to X.</p>
+    <div class="row">
+      <button class="btn secondary" id="install-deps" type="button">Install dependencies</button>
+    </div>
+    <pre class="log" id="log-install" hidden></pre>
+  </section>
+
+  <div class="grid">
+    {% for key, cfg in tools.items() %}
+    <section class="card tool-card" data-tool="{{ key }}" data-warning="{{ cfg.warning }}">
+      <div class="card-head">
+        <h2>{{ cfg.label }}</h2>
+        <span class="badge muted" id="progress-{{ key }}">0 already processed</span>
+      </div>
+      <p class="hint">{{ cfg.warning }}</p>
+
+      <div class="row">
+        <label class="num">
+          delay min (s)
+          <input type="number" step="0.5" min="0" value="3" id="delay_min-{{ key }}">
+        </label>
+        <label class="num">
+          delay max (s)
+          <input type="number" step="0.5" min="0" value="7" id="delay_max-{{ key }}">
+        </label>
+        <label class="num">
+          limit (optional)
+          <input type="number" min="1" placeholder="all" id="limit-{{ key }}">
+        </label>
+      </div>
+
+      <details class="advanced">
+        <summary>Advanced</summary>
+        <label>
+          state file
+          <input type="text" value="{{ cfg.default_state_file }}" id="state_file-{{ key }}">
+        </label>
+      </details>
+
+      <div class="row actions">
+        <button class="btn secondary" data-action="dry" type="button">Dry run</button>
+        <button class="btn danger" data-action="live" type="button">Delete for real</button>
+        <button class="btn ghost" data-action="stop" type="button" disabled>Stop</button>
+        <button class="btn ghost small" data-action="reset" type="button">Reset progress</button>
+      </div>
+
+      <pre class="log" id="log-{{ key }}"></pre>
+    </section>
+    {% endfor %}
+  </div>
+
+</main>
+
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
