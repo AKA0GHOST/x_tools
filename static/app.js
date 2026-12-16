@@ -80,11 +80,11 @@
 
   $("#auto-cookies").addEventListener("click", async () => {
     const msg = $("#cookies-msg");
-    msg.textContent = "Reading cookies from your browser...";
+    msg.textContent = "Log in to X in the window that opened...";
     msg.className = "";
     const res = await fetch("/api/cookies/auto", { method: "POST" });
     const data = await res.json();
-    msg.textContent = res.ok ? `Saved from ${data.browser}.` : data.error;
+    msg.textContent = res.ok ? "Saved." : data.error;
     msg.className = res.ok ? "ok" : "bad";
     refreshStatus();
   });

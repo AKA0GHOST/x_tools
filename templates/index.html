@@ -14,6 +14,18 @@
 
 <main class="wrap">
 
+  <section class="card" id="deps-card">
+    <div class="card-head">
+      <h2>Dependencies</h2>
+      <span class="badge" id="badge-deps">checking…</span>
+    </div>
+    <p class="hint">Requires <code>twifork[impersonate]</code> and <code>curl_cffi</code> to talk to X, and <code>playwright</code> for browser login.</p>
+    <div class="row">
+      <button class="btn secondary" id="install-deps" type="button">Install dependencies</button>
+    </div>
+    <pre class="log" id="log-install" hidden></pre>
+  </section>
+
   <section class="card" id="cookies-card">
     <div class="card-head">
       <h2>Session cookies</h2>
@@ -35,21 +47,9 @@
       </label>
       <button class="btn ghost" id="toggle-cookie-visibility" type="button">show</button>
       <button class="btn primary" id="save-cookies" type="button">Save cookies</button>
-      <button class="btn secondary" id="auto-cookies" type="button">Grab from my browser</button>
+      <button class="btn secondary" id="auto-cookies" type="button">Log in with browser</button>
     </div>
     <div class="row" id="cookies-msg"></div>
-  </section>
-
-  <section class="card" id="deps-card">
-    <div class="card-head">
-      <h2>Dependencies</h2>
-      <span class="badge" id="badge-deps">checking…</span>
-    </div>
-    <p class="hint">Requires <code>twifork[impersonate]</code> and <code>curl_cffi</code> to actually talk to X.</p>
-    <div class="row">
-      <button class="btn secondary" id="install-deps" type="button">Install dependencies</button>
-    </div>
-    <pre class="log" id="log-install" hidden></pre>
   </section>
 
   <div class="grid">

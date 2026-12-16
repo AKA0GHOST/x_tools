@@ -19,6 +19,7 @@ import queue
 import subprocess
 import sys
 import threading
+import time
 import uuid
 import webbrowser
 from pathlib import Path
@@ -118,7 +119,7 @@ def status():
             return 0
 
     deps_ok = subprocess.run(
-        [sys.executable, "-c", "import twikit, curl_cffi"],
+        [sys.executable, "-c", "import twikit, curl_cffi, playwright"],
         cwd=str(BASE_DIR),
         capture_output=True,
     ).returncode == 0
@@ -150,31 +151,39 @@ def save_cookies():
 
 @app.route("/api/cookies/auto", methods=["POST"])
 def auto_cookies():
-    """Read auth_token + ct0 straight from a local browser where you're logged into x.com."""
+    """Open an Edge window on x.com login; save auth_token + ct0 once you're logged in."""
     try:
-        import rookiepy
+        from playwright.sync_api import sync_playwright
     except ImportError:
-        return jsonify({"error": "Click 'Install dependencies' first (needs rookiepy)."}), 400
-    errors = []
-    for name in ("firefox", "chrome", "edge", "brave"):
-        try:
-            jar = {c["name"]: c["value"] for c in getattr(rookiepy, name)(["x.com"])}
-        except Exception as e:
-            errors.append(f"{name}: {e}")
-            continue
-        if jar.get("auth_token") and jar.get("ct0"):
-            COOKIES_PATH.write_text(json.dumps(
-                {"auth_token": jar["auth_token"], "ct0": jar["ct0"]}, indent=2))
-            return jsonify({"ok": True, "browser": name})
-        errors.append(f"{name}: not logged into x.com")
-    return jsonify({"error": "No x.com login found. " + "; ".join(errors)}), 400
+        return jsonify({"error": "Click 'Install dependencies' first (needs playwright)."}), 400
+    try:
+        with sync_playwright() as p:
+            # Edge ships with Windows, so no browser download is needed.
+            browser = p.chromium.launch(channel="msedge", headless=False)
+            ctx = browser.new_context()
+            page = ctx.new_page()
+            page.goto("https://x.com/i/flow/login")
+            deadline = time.time() + 300
+            while time.time() < deadline and browser.is_connected():
+                jar = {c["name"]: c["value"] for c in ctx.cookies("https://x.com")}
+                if jar.get("auth_token") and jar.get("ct0"):
+                    COOKIES_PATH.write_text(json.dumps(
+                        {"auth_token": jar["auth_token"], "ct0": jar["ct0"]}, indent=2))
+                    browser.close()
+                    return jsonify({"ok": True})
+                page.wait_for_timeout(1000)
+            if browser.is_connected():
+                browser.close()
+    except Exception as e:
+        return jsonify({"error": f"Browser login failed: {e}"}), 500
+    return jsonify({"error": "Window closed or 5 min passed before you logged in."}), 400
 
 
 @app.route("/api/install", methods=["POST"])
 def install_deps():
     cmd = [
         sys.executable, "-m", "pip", "install", "--upgrade",
-        "twifork[impersonate]", "curl_cffi", "rookiepy",
+        "twifork[impersonate]", "curl_cffi", "playwright",
     ]
     job_id = start_job(cmd)
     return jsonify({"job_id": job_id})
