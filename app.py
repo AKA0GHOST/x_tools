@@ -151,15 +151,23 @@ def save_cookies():
 
 @app.route("/api/cookies/auto", methods=["POST"])
 def auto_cookies():
-    """Open an Edge window on x.com login; save auth_token + ct0 once you're logged in."""
+    """Open a Chrome/Edge window on x.com login; save auth_token + ct0 once you're logged in."""
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
         return jsonify({"error": "Click 'Install dependencies' first (needs playwright)."}), 400
     try:
         with sync_playwright() as p:
-            # Edge ships with Windows, so no browser download is needed.
-            browser = p.chromium.launch(channel="msedge", headless=False)
+            # Use an installed Chrome/Edge so no browser download is needed.
+            browser = None
+            for channel in ("chrome", "msedge"):
+                try:
+                    browser = p.chromium.launch(channel=channel, headless=False)
+                    break
+                except Exception:
+                    continue
+            if browser is None:
+                return jsonify({"error": "Neither Chrome nor Edge was found."}), 400
             ctx = browser.new_context()
             page = ctx.new_page()
             page.goto("https://x.com/i/flow/login")
