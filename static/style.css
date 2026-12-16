@@ -92,7 +92,7 @@ label {
 }
 label.num { flex: 0 1 130px; }
 
-input[type="text"], input[type="password"], input[type="number"] {
+input[type="text"], input[type="password"], input[type="number"], textarea {
   background: #0d0f14;
   border: 1px solid var(--panel-border);
   color: var(--text);

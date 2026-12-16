@@ -78,6 +78,17 @@
     }
   });
 
+  $("#auto-cookies").addEventListener("click", async () => {
+    const msg = $("#cookies-msg");
+    msg.textContent = "Reading cookies from your browser...";
+    msg.className = "";
+    const res = await fetch("/api/cookies/auto", { method: "POST" });
+    const data = await res.json();
+    msg.textContent = res.ok ? `Saved from ${data.browser}.` : data.error;
+    msg.className = res.ok ? "ok" : "bad";
+    refreshStatus();
+  });
+
   // ---------- Dependencies ----------
   $("#install-deps").addEventListener("click", async () => {
     const btn = $("#install-deps");
@@ -116,6 +127,7 @@
         delay_min: parseFloat(document.getElementById(`delay_min-${tool}`).value) || 3,
         delay_max: parseFloat(document.getElementById(`delay_max-${tool}`).value) || 7,
         limit: document.getElementById(`limit-${tool}`).value || null,
+        exclude: document.getElementById(`exclude-${tool}`)?.value || "",
         state_file: document.getElementById(`state_file-${tool}`).value || undefined,
       };
     }

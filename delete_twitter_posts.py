@@ -60,6 +60,7 @@ handled.
 """
 
 import argparse
+import re
 import asyncio
 import json
 import os
@@ -238,6 +239,7 @@ async def main_async(args):
     log(f"Logged in as @{me.screen_name} (user_id={me.id})")
 
     pinned_ids = set(getattr(me, "pinned_tweet_ids", None) or [])
+    excluded_ids = parse_exclude(args.exclude)
     if pinned_ids:
         log(f"Pinned tweet id(s) that will be kept: {', '.join(pinned_ids)}")
     else:
@@ -248,8 +250,10 @@ async def main_async(args):
 
     to_process = [
         t for tid, t in all_tweets.items()
-        if tid not in pinned_ids and tid not in done_ids
+        if tid not in pinned_ids and tid not in done_ids and tid not in excluded_ids
     ]
+    if excluded_ids:
+        log(f"Excluding {len(excluded_ids)} post(s) you listed: {', '.join(sorted(excluded_ids))}")
     already_done = len(all_tweets) - len(to_process) - len(pinned_ids & set(all_tweets))
     log(f"{len(to_process)} posts left to delete "
         f"({len(pinned_ids)} pinned kept, {len(done_ids)} already processed in a prior run).")
@@ -315,6 +319,16 @@ async def main_async(args):
         log("This was a dry run -- re-run without --dry-run to actually delete.")
 
 
+def parse_exclude(text) -> set:
+    """Pull tweet ids from links like x.com/u/status/123 or bare ids."""
+    ids = set()
+    for tok in re.split(r"[\s,]+", text or ""):
+        m = re.search(r"status(?:es)?/(\d+)", tok) or re.fullmatch(r"(\d+)", tok)
+        if m:
+            ids.add(m.group(1))
+    return ids
+
+
 def parse_args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--cookies", default="cookies.json", help="Path to cookies JSON file (default: cookies.json)")
@@ -322,6 +336,7 @@ def parse_args():
     p.add_argument("--dry-run", action="store_true", help="Preview what would be deleted without deleting anything")
     p.add_argument("--delay-min", type=float, default=3.0, help="Minimum seconds between deletions (default: 3)")
     p.add_argument("--delay-max", type=float, default=7.0, help="Maximum seconds between deletions (default: 7)")
+    p.add_argument("--exclude", default="", help="Tweet links or ids to keep (comma/space/newline separated)")
     p.add_argument("--limit", type=int, default=None, help="Only process the first N posts (for testing)")
     return p.parse_args()
 

@@ -148,11 +148,33 @@ def save_cookies():
     return jsonify({"ok": True})
 
 
+@app.route("/api/cookies/auto", methods=["POST"])
+def auto_cookies():
+    """Read auth_token + ct0 straight from a local browser where you're logged into x.com."""
+    try:
+        import rookiepy
+    except ImportError:
+        return jsonify({"error": "Click 'Install dependencies' first (needs rookiepy)."}), 400
+    errors = []
+    for name in ("firefox", "chrome", "edge", "brave"):
+        try:
+            jar = {c["name"]: c["value"] for c in getattr(rookiepy, name)(["x.com"])}
+        except Exception as e:
+            errors.append(f"{name}: {e}")
+            continue
+        if jar.get("auth_token") and jar.get("ct0"):
+            COOKIES_PATH.write_text(json.dumps(
+                {"auth_token": jar["auth_token"], "ct0": jar["ct0"]}, indent=2))
+            return jsonify({"ok": True, "browser": name})
+        errors.append(f"{name}: not logged into x.com")
+    return jsonify({"error": "No x.com login found. " + "; ".join(errors)}), 400
+
+
 @app.route("/api/install", methods=["POST"])
 def install_deps():
     cmd = [
         sys.executable, "-m", "pip", "install", "--upgrade",
-        "twifork[impersonate]", "curl_cffi",
+        "twifork[impersonate]", "curl_cffi", "rookiepy",
     ]
     job_id = start_job(cmd)
     return jsonify({"job_id": job_id})
@@ -183,6 +205,8 @@ def run_tool():
     ]
     if dry_run:
         cmd.append("--dry-run")
+    if tool == "posts" and (data.get("exclude") or "").strip():
+        cmd += ["--exclude", data["exclude"]]
     if limit not in (None, ""):
         try:
             cmd += ["--limit", str(int(limit))]
