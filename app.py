@@ -119,7 +119,9 @@ def status():
             return 0
 
     deps_ok = subprocess.run(
-        [sys.executable, "-c", "import twikit, curl_cffi, playwright"],
+        [sys.executable, "-c", # js2py_ is stubbed for the same reason as in the delete scripts
+         "import sys; sys.modules['js2py_'] = type(sys)('js2py_'); "
+         "import twikit, curl_cffi, playwright"],
         cwd=str(BASE_DIR),
         capture_output=True,
     ).returncode == 0

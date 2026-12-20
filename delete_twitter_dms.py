@@ -63,6 +63,9 @@ import sys
 import time
 from datetime import datetime
 
+# twikit only needs js2py for password login/captchas (we use cookies), and it crashes on Python 3.15.
+sys.modules["js2py_"] = type(sys)("js2py_")
+
 try:
     import httpx
     from twikit import Client
