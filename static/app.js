@@ -128,18 +128,20 @@
         delay_max: parseFloat(document.getElementById(`delay_max-${tool}`).value) || 7,
         limit: document.getElementById(`limit-${tool}`).value || null,
         exclude: document.getElementById(`exclude-${tool}`)?.value || "",
+        include_replies: document.getElementById(`include_replies-${tool}`)?.checked || false,
         state_file: document.getElementById(`state_file-${tool}`).value || undefined,
       };
     }
 
     async function run(dryRun) {
+      const payload = { ...gatherOptions(), dry_run: dryRun };
       if (!dryRun) {
+        const replies = payload.include_replies ? "\n\nYour REPLIES will be deleted too." : "";
         const ok = confirm(
-          `${warning}\n\nType OK to confirm you want to run this for real.`
+          `${warning}${replies}\n\nType OK to confirm you want to run this for real.`
         );
         if (!ok) return;
       }
-      const payload = { ...gatherOptions(), dry_run: dryRun };
       const res = await fetch("/api/run", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

@@ -81,6 +81,10 @@
         keep these posts (links or ids, one per line)
         <textarea id="exclude-{{ key }}" rows="3" placeholder="https://x.com/you/status/123..."></textarea>
       </label>
+      <label class="check">
+        <input type="checkbox" id="include_replies-{{ key }}" autocomplete="off">
+        also delete replies
+      </label>
       {% endif %}
 
       <details class="advanced">

@@ -28,6 +28,10 @@ python app.py
 
 ## Notes
 
+- Replies are kept unless you tick **also delete replies**.
+- Finding every post on a big account is slow: X limits how often you can
+  search, so a scan of thousands of posts can take a couple of hours. Set a
+  **limit** to stop scanning as soon as that many are found.
 - Progress is tracked in `progress.json` (posts) and `dm_progress.json`
   (DMs) so a stopped or rate-limited run can just be re-run — it picks up
   where it left off. Use **Reset progress** if you want a tool to

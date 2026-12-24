@@ -91,6 +91,7 @@ label {
   flex: 1 1 180px;
 }
 label.num { flex: 0 1 130px; }
+label.check { flex-direction: row; align-items: center; margin: 10px 0; }
 
 input[type="text"], input[type="password"], input[type="number"], textarea {
   background: #0d0f14;

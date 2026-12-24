@@ -37,8 +37,8 @@ TOOLS = {
         "default_state_file": "progress.json",
         "warning": (
             "This permanently deletes your posts and reposts (everything "
-            "except the pinned one). Replies are left alone. This cannot "
-            "be undone."
+            "except the pinned one). Replies are kept unless you tick "
+            "'also delete replies'. This cannot be undone."
         ),
     },
     "dms": {
@@ -226,6 +226,8 @@ def run_tool():
         cmd.append("--dry-run")
     if tool == "posts" and (data.get("exclude") or "").strip():
         cmd += ["--exclude", data["exclude"]]
+    if tool == "posts" and data.get("include_replies") is True:
+        cmd.append("--include-replies")
     if limit not in (None, ""):
         try:
             cmd += ["--limit", str(int(limit))]

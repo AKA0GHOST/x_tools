@@ -3,7 +3,8 @@
 delete_twitter_posts.py
 
 Deletes every original post and repost (retweet) on an X (Twitter)
-account except the pinned one. Replies are left untouched.
+account except the pinned one. Replies are left untouched unless you pass
+--include-replies.
 
 Uses the `twifork` library (a maintained fork of `twikit` that still
 imports as `twikit`), authenticating with your existing browser session
@@ -48,10 +49,11 @@ USAGE
     #   --delay-min 3 --delay-max 7   seconds to randomly wait between deletions
     #                                  (keep this well above 0 to avoid tripping
     #                                  X's automation/rate-limit detection)
+    #   --include-replies          also delete your replies (kept by default)
     #   --limit 20                 only process the first N posts (good for testing)
 
 The script fetches your own "Tweets" timeline, then searches for older
-posts (original posts and reposts -- replies are NOT included), skips your currently pinned post,
+posts (original posts and reposts -- replies only with --include-replies), skips your currently pinned post,
 and deletes/unretweets everything else. It keeps a local progress file
 so if it's interrupted
 (Ctrl+C, rate limit, network issue) you can just re-run it and it will
@@ -199,14 +201,26 @@ async def fetch_page(fetch):
             await asyncio.sleep(10)
 
 
-async def collect_all_tweets(client: Client, me) -> dict:
-    """Return {tweet_id: tweet_obj} for the account's posts + reposts, NOT replies.
+def id_at(timestamp: float) -> int:
+    """The lowest tweet id X could have handed out at this unix time."""
+    return (int(timestamp * 1000) - 1288834974657) << 22
+
+
+MONTH = (30 * 24 * 60 * 60 * 1000) << 22  # 30 days, measured in tweet ids
+
+
+async def collect_tweets(client: Client, me, keep, limit=None) -> dict:
+    """Return {tweet_id: tweet_obj} for every tweet of this account that keep() accepts,
+    stopping early once there are `limit` of them.
 
     X's profile timeline stops long before the end on big accounts, so older
     posts are then found through search, paging backwards by tweet id."""
-    tweets_by_id = {}
+    found = {}
 
-    async def scan(label, fetch, keep=lambda t: True):
+    def enough():
+        return limit and len(found) >= limit
+
+    async def scan(label, fetch):
         """Page through one listing; return the oldest id seen, or None if empty."""
         oldest = None
         page = 0
@@ -216,35 +230,42 @@ async def collect_all_tweets(client: Client, me) -> dict:
                 page += 1
                 for t in result:
                     oldest = min(oldest or int(t.id), int(t.id))
-                    if keep(t):
-                        tweets_by_id[t.id] = t
+                    # Never let a listing widen what gets deleted: own tweets only.
+                    if t.user and t.user.id == me.id and keep(t):
+                        found[t.id] = t
                 log(f"  {label}: page {page}, {len(result)} posts "
-                    f"({len(tweets_by_id)} unique so far)")
+                    f"({len(found)} to delete so far)")
+                if enough():
+                    break
                 await asyncio.sleep(1)
                 result = await fetch_page(result.next)
         except Exception as e:
             log(f"  WARNING: {label} scan stopped early ({type(e).__name__}: {e}). "
                 "Some posts may be missing -- re-run later to pick them up.")
-            return None
+            return 0  # older than any tweet, so the caller stops
         return oldest
 
     log("Fetching 'Tweets' timeline...")
     await scan("Tweets", lambda: client.get_user_tweets(me.id, "Tweets", count=40))
 
-    log("Searching for older posts...")
-    query = f"from:{me.screen_name} -filter:replies include:nativeretweets"
-    # Never let search widen what gets deleted: own posts only, no replies.
-    own_post = lambda t: t.user and t.user.id == me.id and not t.in_reply_to
-    max_id = None
-    while True:
-        q = query if max_id is None else f"{query} max_id:{max_id}"
-        oldest = await scan("Search", lambda: client.search_tweet(q, "Latest", count=20), own_post)
-        # Search also cuts off long listings, so restart below the oldest hit until empty.
-        if oldest is None or (max_id is not None and oldest > max_id):
-            break
-        max_id = oldest - 1
+    joined = id_at(me.created_at_datetime.timestamp())
+    # No "-filter:replies" here: with it, X's search leaves out many older posts.
+    for label, query in (
+        ("Repost search", f"from:{me.screen_name} filter:nativeretweets include:nativeretweets"),
+        ("Search", f"from:{me.screen_name}"),
+    ):
+        max_id = id_at(time.time())
+        while max_id > joined and not enough():
+            q = f"{query} max_id:{max_id}"
+            oldest = await scan(label, lambda: client.search_tweet(q, "Latest", count=20))
+            if oldest is None:
+                max_id -= MONTH  # an empty answer can just be a gap, so look further back
+            elif oldest > max_id:
+                break  # X ignored max_id; don't loop forever
+            else:
+                max_id = oldest - 1
 
-    return tweets_by_id
+    return found
 
 
 async def delete_one(tweet, dry_run: bool) -> str:
@@ -297,21 +318,22 @@ async def main_async(args):
     else:
         log("No pinned tweet detected -- everything will be deleted.")
 
-    all_tweets = await collect_all_tweets(client, me)
-    log(f"Found {len(all_tweets)} unique posts total. Your profile shows "
-        f"{me.statuses_count}, which also counts replies (those are never deleted).")
-
-    to_process = [
-        t for tid, t in all_tweets.items()
-        if tid not in pinned_ids and tid not in excluded_ids
-        # Older versions recorded reposts as done without removing them, so retry those.
-        and (tid not in done_ids or t.retweeted_tweet is not None)
-    ]
     if excluded_ids:
         log(f"Excluding {len(excluded_ids)} post(s) you listed: {', '.join(sorted(excluded_ids))}")
-    already_done = len(all_tweets) - len(to_process) - len(pinned_ids & set(all_tweets))
-    log(f"{len(to_process)} posts left to delete "
-        f"({len(pinned_ids)} pinned kept, {len(done_ids)} already processed in a prior run).")
+    log("Replies WILL be deleted too." if args.include_replies else "Replies will be kept.")
+
+    def should_delete(t) -> bool:
+        if t.id in pinned_ids or t.id in excluded_ids:
+            return False
+        if t.in_reply_to and not args.include_replies:
+            return False
+        # Older versions recorded reposts as done without removing them, so retry those.
+        return t.id not in done_ids or t.retweeted_tweet is not None
+
+    to_process = list((await collect_tweets(client, me, should_delete, args.limit)).values())
+    log(f"{len(to_process)} posts left to delete ({len(pinned_ids)} pinned kept, "
+        f"{len(done_ids)} already processed in a prior run). Your profile shows "
+        f"{me.statuses_count} posts, replies included.")
 
     if args.limit:
         to_process = to_process[: args.limit]
@@ -386,6 +408,7 @@ def parse_args():
     p.add_argument("--delay-min", type=float, default=3.0, help="Minimum seconds between deletions (default: 3)")
     p.add_argument("--delay-max", type=float, default=7.0, help="Maximum seconds between deletions (default: 7)")
     p.add_argument("--exclude", default="", help="Tweet links or ids to keep (comma/space/newline separated)")
+    p.add_argument("--include-replies", action="store_true", help="Also delete your replies (kept by default)")
     p.add_argument("--limit", type=int, default=None, help="Only process the first N posts (for testing)")
     return p.parse_args()
 
