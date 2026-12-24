@@ -50,8 +50,8 @@ USAGE
     #                                  X's automation/rate-limit detection)
     #   --limit 20                 only process the first N posts (good for testing)
 
-The script fetches your own "Tweets" timeline (original posts and
-reposts -- replies are NOT included), skips your currently pinned post,
+The script fetches your own "Tweets" timeline, then searches for older
+posts (original posts and reposts -- replies are NOT included), skips your currently pinned post,
 and deletes/unretweets everything else. It keeps a local progress file
 so if it's interrupted
 (Ctrl+C, rate limit, network issue) you can just re-run it and it will
@@ -169,34 +169,77 @@ def save_state(path: str, done_ids: set) -> None:
     os.replace(tmp, path)
 
 
-async def collect_all_tweets(client: Client, user_id: str) -> dict:
-    """Fetch the account's Tweets timeline (original posts + reposts --
-    NOT replies) and return a dict of {tweet_id: tweet_obj}, deduplicated."""
+def rate_limit_wait(e) -> int:
+    """Seconds until X lifts the rate limit (15 min if it doesn't say)."""
+    reset = (getattr(e, "headers", None) or {}).get("x-rate-limit-reset")
+    try:
+        return max(60, int(reset) - int(time.time()) + 5)
+    except (ValueError, TypeError):
+        return 15 * 60
+
+
+async def fetch_page(fetch):
+    """Call fetch(), waiting out rate limits and retrying other errors twice."""
+    failures = 0
+    while True:
+        try:
+            return await fetch()
+        except TooManyRequests as e:
+            wait_s = rate_limit_wait(e)
+            log(f"  Rate limited while scanning. Waiting {wait_s // 60} min, then continuing...")
+            await asyncio.sleep(wait_s)
+        except Exception as e:
+            failures += 1
+            if failures == 3:
+                raise
+            log(f"  Page failed ({type(e).__name__}: {e}), retrying...")
+            await asyncio.sleep(10)
+
+
+async def collect_all_tweets(client: Client, me) -> dict:
+    """Return {tweet_id: tweet_obj} for the account's posts + reposts, NOT replies.
+
+    X's profile timeline stops long before the end on big accounts, so older
+    posts are then found through search, paging backwards by tweet id."""
     tweets_by_id = {}
 
-    for tweet_type in ("Tweets",):
-        log(f"Fetching '{tweet_type}' timeline...")
-        cursor = None
+    async def scan(label, fetch, keep=lambda t: True):
+        """Page through one listing; return the oldest id seen, or None if empty."""
+        oldest = None
         page = 0
-        result = await client.get_user_tweets(user_id, tweet_type, count=40)
-        while True:
-            page += 1
-            batch = list(result)
-            if not batch:
-                break
-            for t in batch:
-                tweets_by_id[t.id] = t
-            log(f"  {tweet_type}: page {page}, {len(batch)} posts "
-                f"({len(tweets_by_id)} unique so far)")
-            try:
-                result = await result.next()
-            except Exception:
-                break
-            if not result:
-                break
-            # twikit's Result is falsy-ish when empty; also guard infinite loops
-            if len(list(result)) == 0:
-                break
+        try:
+            result = await fetch_page(fetch)
+            while result:
+                page += 1
+                for t in result:
+                    oldest = min(oldest or int(t.id), int(t.id))
+                    if keep(t):
+                        tweets_by_id[t.id] = t
+                log(f"  {label}: page {page}, {len(result)} posts "
+                    f"({len(tweets_by_id)} unique so far)")
+                await asyncio.sleep(1)
+                result = await fetch_page(result.next)
+        except Exception as e:
+            log(f"  WARNING: {label} scan stopped early ({type(e).__name__}: {e}). "
+                "Some posts may be missing -- re-run later to pick them up.")
+            return None
+        return oldest
+
+    log("Fetching 'Tweets' timeline...")
+    await scan("Tweets", lambda: client.get_user_tweets(me.id, "Tweets", count=40))
+
+    log("Searching for older posts...")
+    query = f"from:{me.screen_name} -filter:replies include:nativeretweets"
+    # Never let search widen what gets deleted: own posts only, no replies.
+    own_post = lambda t: t.user and t.user.id == me.id and not t.in_reply_to
+    max_id = None
+    while True:
+        q = query if max_id is None else f"{query} max_id:{max_id}"
+        oldest = await scan("Search", lambda: client.search_tweet(q, "Latest", count=20), own_post)
+        # Search also cuts off long listings, so restart below the oldest hit until empty.
+        if oldest is None or (max_id is not None and oldest > max_id):
+            break
+        max_id = oldest - 1
 
     return tweets_by_id
 
@@ -248,8 +291,9 @@ async def main_async(args):
     else:
         log("No pinned tweet detected -- everything will be deleted.")
 
-    all_tweets = await collect_all_tweets(client, me.id)
-    log(f"Found {len(all_tweets)} unique posts total.")
+    all_tweets = await collect_all_tweets(client, me)
+    log(f"Found {len(all_tweets)} unique posts total. Your profile shows "
+        f"{me.statuses_count}, which also counts replies (those are never deleted).")
 
     to_process = [
         t for tid, t in all_tweets.items()
@@ -282,13 +326,7 @@ async def main_async(args):
             deleted_count += 1
 
         except TooManyRequests as e:
-            wait_s = 15 * 60
-            reset = getattr(e, "headers", {}).get("x-rate-limit-reset") if hasattr(e, "headers") else None
-            if reset:
-                try:
-                    wait_s = max(60, int(reset) - int(time.time()) + 5)
-                except (ValueError, TypeError):
-                    pass
+            wait_s = rate_limit_wait(e)
             log(f"Rate limited. Waiting {wait_s // 60} min before continuing...")
             await asyncio.sleep(wait_s)
             # retry this same tweet once more
