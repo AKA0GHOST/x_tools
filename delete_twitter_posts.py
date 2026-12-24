@@ -250,11 +250,14 @@ async def collect_all_tweets(client: Client, me) -> dict:
 async def delete_one(tweet, dry_run: bool) -> str:
     """Delete (or unretweet) a single tweet. Returns 'deleted', 'unretweeted',
     or raises on failure."""
-    is_retweet = getattr(tweet, "retweeted_tweet", None) is not None
+    original = getattr(tweet, "retweeted_tweet", None)
+    is_retweet = original is not None
     if dry_run:
         return "unretweeted (dry-run)" if is_retweet else "deleted (dry-run)"
     if is_retweet:
-        await tweet.delete_retweet()
+        # X wants the ORIGINAL tweet's id. Given the repost's own id (which is what
+        # tweet.delete_retweet() sends) it answers OK but removes nothing.
+        await original.delete_retweet()
         return "unretweeted"
     else:
         await tweet.delete()
@@ -300,7 +303,9 @@ async def main_async(args):
 
     to_process = [
         t for tid, t in all_tweets.items()
-        if tid not in pinned_ids and tid not in done_ids and tid not in excluded_ids
+        if tid not in pinned_ids and tid not in excluded_ids
+        # Older versions recorded reposts as done without removing them, so retry those.
+        and (tid not in done_ids or t.retweeted_tweet is not None)
     ]
     if excluded_ids:
         log(f"Excluding {len(excluded_ids)} post(s) you listed: {', '.join(sorted(excluded_ids))}")

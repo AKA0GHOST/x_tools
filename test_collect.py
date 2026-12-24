@@ -73,6 +73,25 @@ for script in (m, delete_twitter_dms):
     assert asyncio.run(client._send("POST", "https://x.com/")).status_code == 200
     assert client.http.cookies["__cf_bm"] == "good"
 
+# Unreposting must target the original tweet, not the repost.
+calls = []
+
+
+def deletable(i, original=None):
+    async def delete():
+        calls.append(("delete", i))
+
+    async def delete_retweet():
+        calls.append(("unretweet", i))
+
+    return NS(id=i, retweeted_tweet=original, delete=delete, delete_retweet=delete_retweet)
+
+
+asyncio.run(m.delete_one(deletable("7", deletable("3")), dry_run=False))
+asyncio.run(m.delete_one(deletable("8"), dry_run=False))
+asyncio.run(m.delete_one(deletable("9", deletable("4")), dry_run=True))
+assert calls == [("unretweet", "3"), ("delete", "8")], calls
+
 lines = []
 m.log = lines.append
 m.asyncio = NS(sleep=no_sleep)
