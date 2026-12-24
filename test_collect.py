@@ -1,8 +1,12 @@
-"""Self-check for tweet collection, no network needed: python test_collect.py"""
+"""Self-check for tweet collection and cookie handling, no network needed: python test_collect.py"""
 import asyncio
 import re
 from types import SimpleNamespace as NS
 
+import httpx
+from curl_cffi.requests.cookies import Cookies
+
+import delete_twitter_dms
 import delete_twitter_posts as m
 
 ME = NS(id="1", screen_name="me")
@@ -51,6 +55,23 @@ class FakeX:
 async def no_sleep(_):
     pass
 
+
+# X answers with the same cookie name for two domains; that must not raise.
+reply_cookies = Cookies()
+reply_cookies.set("__cf_bm", "good", domain=".x.com")
+reply_cookies.set("__cf_bm", "wrong", domain="abs.twimg.com")
+
+
+async def fake_request(*a, **k):
+    return NS(cookies=reply_cookies, headers={}, status_code=200, content=b"{}")
+
+
+for script in (m, delete_twitter_dms):
+    client = NS(_send=None, _curl_session=NS(request=fake_request),
+                http=NS(cookies=httpx.Cookies()))
+    script.patch_curl_json_bug(client)
+    assert asyncio.run(client._send("POST", "https://x.com/")).status_code == 200
+    assert client.http.cookies["__cf_bm"] == "good"
 
 lines = []
 m.log = lines.append

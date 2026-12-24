@@ -69,7 +69,7 @@ sys.modules["js2py_"] = type(sys)("js2py_")
 try:
     import httpx
     from twikit import Client
-    from twikit.errors import TooManyRequests, TwitterException
+    from twikit.errors import TooManyRequests
 except ImportError:
     print("Missing dependency. Install it with:\n    pip install twifork")
     sys.exit(1)
@@ -111,8 +111,11 @@ def patch_curl_json_bug(client) -> None:
         r = await self._curl_session.request(
             method, url, cookies=cookies, **forwarded
         )
-        for k, v in r.cookies.items():
-            self.http.cookies.set(k, v)
+        # Same ambiguity here: r.cookies.items() raises when x.com and
+        # twimg.com both set __cf_bm. Only x.com's cookies matter to us.
+        for c in r.cookies.jar:
+            if not c.domain.endswith("twimg.com"):
+                self.http.cookies.set(c.name, c.value)
         resp_headers = {
             k: v for k, v in r.headers.items()
             if k.lower() not in ("content-encoding", "content-length")
@@ -284,8 +287,8 @@ async def main_async(args):
                     f"{message.id} ({e2})")
                 failed_count += 1
 
-        except TwitterException as e:
-            log(f"[{i}/{len(to_process)}] FAILED: {message.id} ({e})")
+        except Exception as e:  # e.g. a network drop: skip this one, keep the run alive
+            log(f"[{i}/{len(to_process)}] FAILED: {message.id} ({type(e).__name__}: {e})")
             failed_count += 1
 
         except KeyboardInterrupt:
